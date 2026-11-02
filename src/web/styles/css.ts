@@ -2686,6 +2686,68 @@ body, .app-body {
 /* ==========================================================================
    画廊轮播伪装系统 (Zen Photography Gallery Carousel)
    ========================================================================== */
+.gallery-immersive-mode {
+  min-height: 100vh;
+  overflow: hidden;
+}
+
+.gallery-immersive-mode .bento-header {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  width: 100%;
+  z-index: 50;
+  background: linear-gradient(to bottom, rgba(11, 15, 25, 0.75) 0%, rgba(11, 15, 25, 0.2) 60%, transparent 100%);
+  border-bottom: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  padding: 1.2rem 2.5rem;
+}
+
+.gallery-immersive-mode .header-inner {
+  max-width: 100%;
+}
+
+.gallery-immersive-mode .brand-name {
+  color: #ffffff;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.6);
+}
+
+.gallery-immersive-mode .bento-badge {
+  background: rgba(255, 255, 255, 0.14);
+  color: #f8fafc;
+  border-color: rgba(255, 255, 255, 0.25);
+  backdrop-filter: blur(8px);
+}
+
+.gallery-immersive-mode .theme-circle-btn {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.25);
+}
+
+.gallery-immersive-mode .bento-main-stage {
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  width: 100vw;
+  height: 100vh;
+}
+
+.gallery-immersive-mode .gallery-hero-viewport {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  max-height: none;
+  min-height: 0;
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
 .gallery-hero-viewport {
   position: relative;
   width: 100%;
@@ -2889,6 +2951,13 @@ body, .app-body {
   .gallery-hero-viewport {
     height: 72vh;
     border-radius: 18px;
+  }
+  .gallery-immersive-mode .bento-header {
+    padding: 0.75rem 1rem;
+  }
+  .gallery-immersive-mode .gallery-hero-viewport {
+    height: 100vh;
+    border-radius: 0;
   }
   .gallery-photo-meta {
     bottom: 2rem;

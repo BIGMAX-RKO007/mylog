@@ -101,16 +101,15 @@ export const DriveView: FC<DrivePageProps> = ({
 
 
   return (
-    <div id="drive-main-container" class="bento-app-container">
+    <div id="drive-main-container" class={`bento-app-container ${!session ? 'gallery-immersive-mode' : ''}`}>
       {/* 1. 悬浮毛玻璃顶部导航条 (Floating Frosted Top Navbar) */}
       <header class="bento-header">
         <div class="header-inner">
-          {/* 左侧：Logo 标识与品牌 (双击可激活 Master 极客暗门) */}
+          {/* 左侧：Logo 标识与品牌 (双击静默唤起 Master 密钥输入框，绝不泄漏 title) */}
           <div class="header-left">
             <a
               href="/"
               class="brand-link"
-              title="mylog — 双击唤出 Master 密钥暗门"
               ondblclick="event.preventDefault(); window.toggleMasterUnlockModal && window.toggleMasterUnlockModal(true);"
             >
               <svg class="brand-flame-svg" viewBox="0 0 24 24" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -435,10 +434,6 @@ export const DriveView: FC<DrivePageProps> = ({
                   </svg>
                 </button>
               </div>
-
-              <div class="stealth-sheet-tip">
-                <span>💡 快捷提示：双击左上角 Logo 或按 <code>Ctrl+Shift+L</code> 亦可呼出</span>
-              </div>
             </form>
           </div>
         </div>
@@ -465,7 +460,7 @@ export const DriveView: FC<DrivePageProps> = ({
         </>
       )}
 
-      {/* 7. 暗门激活与全局快捷键脚本 */}
+      {/* 7. 暗门激活与全局快捷键脚本 (仅保留 Logo 双击与 Ctrl+Shift+L 极客快捷键) */}
       <script dangerouslySetInnerHTML={{
         __html: `
           window.toggleMasterUnlockModal = function(show) {
@@ -482,7 +477,7 @@ export const DriveView: FC<DrivePageProps> = ({
             }
           };
 
-          // 全局快捷键 Ctrl+Shift+L 呼出暗门
+          // 全局快捷键 Ctrl+Shift+L 静默呼出暗门
           document.addEventListener('keydown', function(e) {
             if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'l' || e.key === 'L')) {
               e.preventDefault();
@@ -492,29 +487,6 @@ export const DriveView: FC<DrivePageProps> = ({
               window.toggleMasterUnlockModal(false);
             }
           });
-
-          // 搜索框输入暗门指令按回车激活
-          const searchInp = document.getElementById('file-search-input');
-          if (searchInp) {
-            searchInp.addEventListener('keydown', function(e) {
-              if (e.key === 'Enter') {
-                const val = (searchInp.value || '').trim();
-                if (['login', 'unlock', 'master', ':key', 'mylog-master-key'].includes(val) || val.startsWith(':key ')) {
-                  e.preventDefault();
-                  window.toggleMasterUnlockModal(true);
-                  if (val === 'mylog-master-key') {
-                    const kInp = document.getElementById('master-key-input');
-                    if (kInp) kInp.value = val;
-                  }
-                }
-              }
-            });
-          }
-
-          // 若 URL 包含 unlock 或 login 参数，自动激活暗门
-          if (window.location.search.includes('unlock') || window.location.search.includes('login')) {
-            window.toggleMasterUnlockModal(true);
-          }
         `
       }} />
     </div>

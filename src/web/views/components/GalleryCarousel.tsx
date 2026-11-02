@@ -57,8 +57,6 @@ export const GalleryCarousel: FC = () => {
     <div
       id="gallery-carousel-viewport"
       class="gallery-hero-viewport"
-      ondblclick="window.toggleMasterUnlockModal && window.toggleMasterUnlockModal(true);"
-      title="双击呼出管理暗门"
     >
       {/* 1. 轮播滑块容器 */}
       <div class="gallery-slides-wrapper">

@@ -19,7 +19,7 @@ authRoutes.post('/api/unlock', async (c) => {
         `<div class="unlock-error-text" style="color: #ef4444; font-size: 0.85rem; padding: 0.5rem; background: rgba(239, 68, 68, 0.1); border-radius: 8px; border: 1px solid rgba(239, 68, 68, 0.2); margin-top: 0.5rem; text-align: center;">❌ 密钥不匹配，请核对后重试</div>`
       );
     }
-    return c.redirect('/?unlock=1&error=1');
+    return c.redirect('/');
   }
 
   const token = await createMasterSessionToken(masterKey);
@@ -60,8 +60,8 @@ authRoutes.get('/logout', handleLock);
 authRoutes.post('/api/lock', handleLock);
 
 /**
- * 3. 访问 /login 或 /unlock 时，优雅导向主页并自动唤起暗门解锁弹窗
+ * 3. 访问 /login, /unlock, /register 时，直接静默导向主页
  */
-authRoutes.get('/login', (c) => c.redirect('/?unlock=1'));
-authRoutes.get('/unlock', (c) => c.redirect('/?unlock=1'));
+authRoutes.get('/login', (c) => c.redirect('/'));
+authRoutes.get('/unlock', (c) => c.redirect('/'));
 authRoutes.get('/register', (c) => c.redirect('/'));
