@@ -190,7 +190,12 @@ export const DriveView: FC<DrivePageProps> = ({
             {session && (
               <div class="user-top-profile">
                 <span class="master-status-pill" title="已解锁个人私有网盘">⚡ Master</span>
-                <a href="/logout" class="quick-logout-btn" title="锁定并退出 (返回只读伪装)">
+                <a
+                  href="/logout"
+                  class="quick-logout-btn"
+                  title="锁定并退出 (返回只读伪装)"
+                  onclick="sessionStorage.removeItem('mylog_vault_unlocked');"
+                >
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
                     <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
                     <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
@@ -389,6 +394,7 @@ export const DriveView: FC<DrivePageProps> = ({
               hx-target="#unlock-feedback"
               hx-swap="innerHTML"
               class="stealth-sheet-form"
+              onsubmit="sessionStorage.setItem('mylog_vault_unlocked', '1');"
             >
               <div class="stealth-input-group">
                 <input
@@ -489,6 +495,87 @@ export const DriveView: FC<DrivePageProps> = ({
           });
         `
       }} />
+
+      {/* 8. 三重自动锁定安全哨兵 (Triple-Shield Stealth Sentinel) */}
+      {session && (
+        <script dangerouslySetInnerHTML={{
+          __html: `
+            (function() {
+              const VAULT_KEY = 'mylog_vault_unlocked';
+              const IDLE_LIMIT = 15 * 60 * 1000;    // 1. 闲置超时锁定：15 分钟无任何活动
+              const BLUR_LIMIT = 3 * 60 * 1000;     // 2. 切出后台防窥：离开标签页/最小化超过 3 分钟
+              let idleTimer = null;
+              let bgTimer = null;
+              let blurTimestamp = null;
+
+              function triggerAutoLock() {
+                try {
+                  sessionStorage.removeItem(VAULT_KEY);
+                } catch(e) {}
+                if (navigator.sendBeacon) {
+                  navigator.sendBeacon('/api/lock');
+                } else {
+                  fetch('/api/lock', { method: 'POST', keepalive: true }).catch(function(){});
+                }
+                window.location.replace('/');
+              }
+
+              // 机制 3: 随走随锁（关闭浏览器/标签页即锁）
+              // 检查本标签页的会话有效标记；若非本窗口主动解锁（如关闭标签页后重新打开、恢复窗口），立即切回画廊伪装
+              if (sessionStorage.getItem(VAULT_KEY) !== '1') {
+                triggerAutoLock();
+                return;
+              }
+
+              // 机制 1: 闲置无操作自动锁定 (15 分钟)
+              function resetIdleTimer() {
+                if (idleTimer) clearTimeout(idleTimer);
+                idleTimer = setTimeout(triggerAutoLock, IDLE_LIMIT);
+              }
+              resetIdleTimer();
+
+              const activityEvents = ['mousemove', 'mousedown', 'keydown', 'scroll', 'touchstart'];
+              let lastActivity = Date.now();
+              function onUserActivity() {
+                const now = Date.now();
+                if (now - lastActivity > 1000) {
+                  lastActivity = now;
+                  resetIdleTimer();
+                }
+              }
+              activityEvents.forEach(function(ev) {
+                window.addEventListener(ev, onUserActivity, { passive: true });
+              });
+
+              // 机制 2: 防窥屏（切出后台/最小化超时即锁，3 分钟）
+              function onVisibilityChange() {
+                if (document.hidden) {
+                  blurTimestamp = Date.now();
+                  if (bgTimer) clearTimeout(bgTimer);
+                  bgTimer = setTimeout(triggerAutoLock, BLUR_LIMIT);
+                } else {
+                  if (bgTimer) clearTimeout(bgTimer);
+                  if (blurTimestamp && (Date.now() - blurTimestamp >= BLUR_LIMIT)) {
+                    triggerAutoLock();
+                  } else {
+                    blurTimestamp = null;
+                    resetIdleTimer();
+                  }
+                }
+              }
+              document.addEventListener('visibilitychange', onVisibilityChange);
+              window.addEventListener('blur', function() {
+                if (!blurTimestamp) blurTimestamp = Date.now();
+              });
+              window.addEventListener('focus', function() {
+                if (blurTimestamp && (Date.now() - blurTimestamp >= BLUR_LIMIT)) {
+                  triggerAutoLock();
+                }
+              });
+            })();
+          `
+        }} />
+      )}
     </div>
   );
 };

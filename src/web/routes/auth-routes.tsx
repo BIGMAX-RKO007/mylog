@@ -30,7 +30,7 @@ authRoutes.post('/api/unlock', async (c) => {
     httpOnly: true,
     secure: isProd,
     sameSite: 'Lax',
-    maxAge: 60 * 60 * 24 * 30, // 30 天有效
+    // 随走随锁：不设 maxAge，作为浏览器会话级 Session Cookie（关闭浏览器时自动销毁）
   });
 
   if (c.req.header('HX-Request')) {
