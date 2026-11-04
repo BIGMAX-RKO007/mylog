@@ -2,6 +2,8 @@ import { marked } from 'marked';
 import { RbacService } from './rbac-service';
 import { DocumentConverter } from './document-converter';
 
+declare const Buffer: any;
+
 export interface DocumentMetadata {
   id: string;
   name: string;
@@ -71,6 +73,11 @@ export class DocumentService {
     r2: 'r2',
     rbac: 'rbac',
   };
+
+  // 分片存储单片大小 (1MB，严格控制在 D1 单行/单字段 2MB 限制内)
+  private static readonly CHUNK_SIZE = 1000 * 1024;
+  // 触发分片存储的大文件阈值 (1.5MB)
+  private static readonly LARGE_FILE_THRESHOLD = 1.5 * 1024 * 1024;
 
   constructor(
     private db: D1Database,
@@ -361,29 +368,66 @@ ${preview}`;
 
     const parsed = DocumentService.parseMarkdown(rawMarkdown, fileName);
     const sha256 = await DocumentService.computeSha256(rawMarkdown);
+    const now = Date.now();
 
-    // 将 rawBuffer 编码为 base64 暂存 (若未提供则使用 rawMarkdown)
+    // 懒清理过期暂存分片 (清理 2 小时前的临时 stage_ 数据，防止孤儿分片堆积)
+    try {
+      await this.db
+        .prepare("DELETE FROM file_chunks WHERE file_key LIKE 'stage_%' AND created_at < ?")
+        .bind(now - 2 * 3600 * 1000)
+        .run();
+    } catch {
+      // 容错忽略
+    }
+
+    let stagingId: string | undefined;
     let rawBase64 = '';
+
     if (rawBuffer && rawBuffer.byteLength > 0) {
-      const bytes = new Uint8Array(rawBuffer);
-      let binary = '';
-      for (let i = 0; i < bytes.byteLength; i++) {
-        binary += String.fromCharCode(bytes[i]);
+      if (rawBuffer.byteLength > DocumentService.LARGE_FILE_THRESHOLD) {
+        // 大文件分片暂存至 file_chunks 表，突破 50ms CPU 与 128MB 内存墙
+        stagingId = crypto.randomUUID().replace(/-/g, '').slice(0, 16);
+        const stagingKey = `stage_${stagingId}`;
+        const totalChunks = Math.ceil(rawBuffer.byteLength / DocumentService.CHUNK_SIZE);
+
+        const stmts: any[] = [];
+        for (let i = 0; i < totalChunks; i++) {
+          const start = i * DocumentService.CHUNK_SIZE;
+          const end = Math.min(start + DocumentService.CHUNK_SIZE, rawBuffer.byteLength);
+          const chunkBuf = rawBuffer.slice(start, end);
+          stmts.push(
+            this.db
+              .prepare('INSERT INTO file_chunks (file_key, chunk_index, chunk_data, created_at) VALUES (?, ?, ?, ?)')
+              .bind(stagingKey, i, chunkBuf, now)
+          );
+        }
+
+        if (typeof (this.db as any).batch === 'function') {
+          await (this.db as any).batch(stmts);
+        } else {
+          for (const s of stmts) {
+            await s.run();
+          }
+        }
+      } else {
+        // 小文件使用原生高效 Buffer.from 编码，0ms 瞬间完成
+        rawBase64 = Buffer.from(rawBuffer).toString('base64');
       }
-      rawBase64 = btoa(binary);
     }
 
     const payload = {
       name: fileName,
       title: parsed.title,
       rawMarkdown,
+      stagingId,
       rawBase64,
       sha256,
       size: rawBuffer ? rawBuffer.byteLength : parsed.size,
-      exp: Date.now() + 1000 * 60 * 15, // 15 分钟有效
+      exp: now + 1000 * 60 * 15, // 15 分钟有效
     };
 
-    const uploadToken = btoa(encodeURIComponent(JSON.stringify(payload)));
+    // 使用 Buffer 原生 Base64 序列化，轻量高效，杜绝 encodeURIComponent 膨胀
+    const uploadToken = Buffer.from(JSON.stringify(payload)).toString('base64');
 
     return {
       parsed,
@@ -396,12 +440,23 @@ ${preview}`;
     name: string;
     title: string;
     rawMarkdown: string;
+    stagingId?: string;
     rawBase64?: string;
     sha256: string;
     size: number;
+    exp: number;
   } {
     try {
-      const jsonStr = decodeURIComponent(atob(uploadToken));
+      let jsonStr: string;
+      try {
+        jsonStr = Buffer.from(uploadToken, 'base64').toString('utf-8');
+      } catch {
+        jsonStr = decodeURIComponent(atob(uploadToken));
+      }
+      // 容错旧格式包含 encodeURIComponent 的情况
+      if (jsonStr.startsWith('%7B') || jsonStr.startsWith('%257B')) {
+        jsonStr = decodeURIComponent(jsonStr);
+      }
       const payload = JSON.parse(jsonStr);
       if (Date.now() > payload.exp) {
         throw new Error('预览已过期，请重新上传文件');
@@ -418,7 +473,7 @@ ${preview}`;
     creatorUserId: string = 'usr_master',
     isPublic: boolean = false
   ): Promise<DocumentMetadata> {
-    const { name, title: initialTitle, rawMarkdown, rawBase64, sha256, size } = DocumentService.unpackUploadToken(uploadToken);
+    const { name, title: initialTitle, rawMarkdown, stagingId, rawBase64, sha256, size } = DocumentService.unpackUploadToken(uploadToken);
     const fileId = `file_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
     const r2Key = `files/${ownerRoleId}/${fileId}.md`;
     const now = Date.now();
@@ -437,16 +492,41 @@ ${preview}`;
       }
     }
 
-    // 3. 将原文件二进制还原 (如有)
+    // 3. 处理文件二进制持久化 (支持分片轻量转正与小文件直接持久化)
     let rawData: Uint8Array | null = null;
-    if (rawBase64) {
+
+    if (stagingId) {
+      // 零拷贝转正：直接更新 stagingKey 为正规 r2Key，1ms 完成
+      const stagingKey = `stage_${stagingId}`;
+      await this.db
+        .prepare('UPDATE file_chunks SET file_key = ? WHERE file_key = ?')
+        .bind(r2Key, stagingKey)
+        .run();
+    } else if (rawBase64) {
       try {
-        const binary = atob(rawBase64);
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) {
-          bytes[i] = binary.charCodeAt(i);
+        const buf = Buffer.from(rawBase64, 'base64');
+        if (buf.byteLength > DocumentService.LARGE_FILE_THRESHOLD) {
+          // 超出阈值的大文件切片入库
+          const totalChunks = Math.ceil(buf.byteLength / DocumentService.CHUNK_SIZE);
+          const stmts: any[] = [];
+          for (let i = 0; i < totalChunks; i++) {
+            const start = i * DocumentService.CHUNK_SIZE;
+            const end = Math.min(start + DocumentService.CHUNK_SIZE, buf.byteLength);
+            stmts.push(
+              this.db
+                .prepare('INSERT INTO file_chunks (file_key, chunk_index, chunk_data, created_at) VALUES (?, ?, ?, ?)')
+                .bind(r2Key, i, buf.subarray(start, end), now)
+            );
+          }
+          if (typeof (this.db as any).batch === 'function') {
+            await (this.db as any).batch(stmts);
+          } else {
+            for (const s of stmts) await s.run();
+          }
+        } else {
+          const exactBuffer = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+          rawData = new Uint8Array(exactBuffer);
         }
-        rawData = bytes;
       } catch (e) {
         console.warn('Failed to decode rawBase64:', e);
       }
@@ -596,28 +676,65 @@ ${preview}`;
       throw new Error('无权下载该私有文件 (403 Forbidden)');
     }
 
-    const row = await this.db
-      .prepare('SELECT content, raw_data FROM file_contents WHERE key = ?')
-      .bind(meta.r2Key)
-      .first<{ content: string; raw_data: any }>();
+    let buffer: ArrayBuffer | null = null;
 
-    if (!row) throw new Error('文件内容缺失');
+    // 1. 优先检查并流式组装 file_chunks 分片存储 (支持超大文件)
+    try {
+      const chunkRows = await this.db
+        .prepare('SELECT chunk_data FROM file_chunks WHERE file_key = ? ORDER BY chunk_index ASC')
+        .bind(meta.r2Key)
+        .all<{ chunk_data: any }>();
 
-    let buffer: ArrayBuffer;
-    if (row.raw_data) {
-      if (Array.isArray(row.raw_data) && row.raw_data.length > 0) {
-        // D1 规范行为：BLOB 列在查询反序列化时返回为 number[] 数组
-        buffer = new Uint8Array(row.raw_data).buffer as ArrayBuffer;
-      } else if (row.raw_data instanceof ArrayBuffer && row.raw_data.byteLength > 0) {
-        buffer = row.raw_data;
-      } else if (ArrayBuffer.isView(row.raw_data) && (row.raw_data as any).byteLength > 0) {
-        const view = row.raw_data as ArrayBufferView;
-        buffer = view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer;
+      if (chunkRows.results && chunkRows.results.length > 0) {
+        const parts: Uint8Array[] = chunkRows.results.map((r) => {
+          const d = r.chunk_data;
+          if (Array.isArray(d)) {
+            return new Uint8Array(d);
+          } else if (d instanceof ArrayBuffer) {
+            return new Uint8Array(d);
+          } else if (ArrayBuffer.isView(d)) {
+            const v = d as ArrayBufferView;
+            return new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+          }
+          return new Uint8Array(0);
+        });
+        const totalLen = parts.reduce((acc, p) => acc + p.byteLength, 0);
+        const fullBytes = new Uint8Array(totalLen);
+        let offset = 0;
+        for (const part of parts) {
+          fullBytes.set(part, offset);
+          offset += part.byteLength;
+        }
+        buffer = fullBytes.buffer as ArrayBuffer;
+      }
+    } catch (chunkErr) {
+      console.warn('Query file_chunks fallback to file_contents:', chunkErr);
+    }
+
+    // 2. 分片未命中时，降级读取传统单体 file_contents
+    if (!buffer) {
+      const row = await this.db
+        .prepare('SELECT content, raw_data FROM file_contents WHERE key = ?')
+        .bind(meta.r2Key)
+        .first<{ content: string; raw_data: any }>();
+
+      if (!row) throw new Error('文件内容缺失');
+
+      if (row.raw_data) {
+        if (Array.isArray(row.raw_data) && row.raw_data.length > 0) {
+          // D1 规范行为：BLOB 列在查询反序列化时返回为 number[] 数组
+          buffer = new Uint8Array(row.raw_data).buffer as ArrayBuffer;
+        } else if (row.raw_data instanceof ArrayBuffer && row.raw_data.byteLength > 0) {
+          buffer = row.raw_data;
+        } else if (ArrayBuffer.isView(row.raw_data) && (row.raw_data as any).byteLength > 0) {
+          const view = row.raw_data as ArrayBufferView;
+          buffer = view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength) as ArrayBuffer;
+        } else {
+          buffer = new TextEncoder().encode(row.content || '').buffer as ArrayBuffer;
+        }
       } else {
         buffer = new TextEncoder().encode(row.content || '').buffer as ArrayBuffer;
       }
-    } else {
-      buffer = new TextEncoder().encode(row.content || '').buffer as ArrayBuffer;
     }
 
     const ext = DocumentConverter.getExtension(meta.name);
@@ -698,6 +815,13 @@ ${preview}`;
 
     // 1. 删除 file_contents 内容
     await this.db.prepare('DELETE FROM file_contents WHERE key = ?').bind(doc.r2Key).run();
+
+    // 1.1 级联清理 file_chunks 分片 (大文件存储)
+    try {
+      await this.db.prepare('DELETE FROM file_chunks WHERE file_key = ?').bind(doc.r2Key).run();
+    } catch {
+      // 容错忽略
+    }
 
     // 2. 删除 securable_objects (级联清除 files, grants, file_tags)
     await this.db.prepare('DELETE FROM securable_objects WHERE id = ?').bind(fileId).run();

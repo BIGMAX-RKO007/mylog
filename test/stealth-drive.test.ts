@@ -10,77 +10,112 @@ class MockD1Database {
   private files = new Map<string, any>();
   private tags = new Map<string, any>();
   private fileTags = new Set<string>();
+  fileChunks: Array<{ file_key: string; chunk_index: number; chunk_data: any; created_at: number }> = [];
+
+  async batch(statements: any[]) {
+    return Promise.all(statements.map((s) => s.run()));
+  }
 
   prepare(query: string) {
     const db = this;
-    return {
-      bind(...params: any[]) {
-        return {
-          async first<T = any>() {
-            if (query.includes('FROM file_contents WHERE key = ?')) {
-              const row = db.fileContents.get(params[0]);
-              return (row || null) as T;
-            }
-            if (query.includes('FROM files') && query.includes('WHERE f.id = ?')) {
-              const f = db.files.get(params[0]);
-              return (f || null) as T;
-            }
-            if (query.includes('SELECT id FROM tags WHERE name = ?')) {
-              const t = db.tags.get(params[0]);
-              return (t || null) as T;
-            }
-            return null as T;
-          },
-          async all<T = any>() {
-            if (query.includes('FROM tags t')) {
-              return { results: Array.from(db.tags.values()) as T[] };
-            }
-            if (query.includes('FROM files f')) {
-              let list = Array.from(db.files.values());
-              if (!query.includes('1=1')) {
-                list = list.filter((f) => f.is_public === 1);
-              }
-              return { results: list as T[] };
-            }
-            return { results: [] as T[] };
-          },
-          async run() {
-            if (query.includes('INSERT INTO file_contents')) {
-              // 模拟 Cloudflare D1 真实行为：BLOB 列读取时返回为 number[] 数组
-              const rawData = params[2] instanceof ArrayBuffer
-                ? Array.from(new Uint8Array(params[2]))
-                : (ArrayBuffer.isView(params[2]) ? Array.from(new Uint8Array(params[2].buffer)) : params[2]);
-              db.fileContents.set(params[0], {
-                content: params[1],
-                raw_data: rawData,
-                updated_at: params[3],
-              });
-            }
-            if (query.includes('INSERT INTO files')) {
-              db.files.set(params[0], {
-                id: params[0],
-                name: params[1],
-                title: params[2],
-                size: params[3],
-                r2_key: params[4],
-                sha256: params[5],
-                is_public: params[6],
-                views: 0,
-                created_at: params[8],
-                updated_at: params[9],
-              });
-            }
-            if (query.includes('DELETE FROM files') || query.includes('DELETE FROM securable_objects')) {
-              db.files.delete(params[0]);
-            }
-            if (query.includes('DELETE FROM file_contents')) {
-              db.fileContents.delete(params[0]);
-            }
-            return { success: true };
-          },
-        };
+    const createHandler = (params: any[] = []) => ({
+      bind(...newParams: any[]) {
+        return createHandler(newParams);
       },
-    };
+      async first<T = any>() {
+        if (query.includes('FROM file_contents WHERE key = ?')) {
+          const row = db.fileContents.get(params[0]);
+          return (row || null) as T;
+        }
+        if (query.includes('FROM files') && query.includes('WHERE f.id = ?')) {
+          const f = db.files.get(params[0]);
+          return (f || null) as T;
+        }
+        if (query.includes('SELECT id FROM tags WHERE name = ?')) {
+          const t = db.tags.get(params[0]);
+          return (t || null) as T;
+        }
+        return null as T;
+      },
+      async all<T = any>() {
+        if (query.includes('FROM file_chunks WHERE file_key = ?')) {
+          const chunks = db.fileChunks
+            .filter((c) => c.file_key === params[0])
+            .sort((a, b) => a.chunk_index - b.chunk_index);
+          return { results: chunks as T[] };
+        }
+        if (query.includes('FROM tags t')) {
+          return { results: Array.from(db.tags.values()) as T[] };
+        }
+        if (query.includes('FROM files f')) {
+          let list = Array.from(db.files.values());
+          if (!query.includes('1=1')) {
+            list = list.filter((f) => f.is_public === 1);
+          }
+          return { results: list as T[] };
+        }
+        return { results: [] as T[] };
+      },
+      async run() {
+        if (query.includes('INSERT INTO file_chunks')) {
+          const chunkData = params[2] instanceof ArrayBuffer
+            ? Array.from(new Uint8Array(params[2]))
+            : (ArrayBuffer.isView(params[2]) ? Array.from(new Uint8Array(params[2].buffer, params[2].byteOffset, params[2].byteLength)) : params[2]);
+          db.fileChunks.push({
+            file_key: params[0],
+            chunk_index: params[1],
+            chunk_data: chunkData,
+            created_at: params[3],
+          });
+        }
+        if (query.includes('UPDATE file_chunks SET file_key = ? WHERE file_key = ?')) {
+          for (const chunk of db.fileChunks) {
+            if (chunk.file_key === params[1]) {
+              chunk.file_key = params[0];
+            }
+          }
+        }
+        if (query.includes('DELETE FROM file_chunks WHERE file_key = ?')) {
+          db.fileChunks = db.fileChunks.filter((c) => c.file_key !== params[0]);
+        }
+        if (query.includes("DELETE FROM file_chunks WHERE file_key LIKE 'stage_%'")) {
+          db.fileChunks = db.fileChunks.filter((c) => !c.file_key.startsWith('stage_') || c.created_at >= params[0]);
+        }
+        if (query.includes('INSERT INTO file_contents')) {
+          // 模拟 Cloudflare D1 真实行为：BLOB 列读取时返回为 number[] 数组
+          const rawData = params[2] instanceof ArrayBuffer
+            ? Array.from(new Uint8Array(params[2]))
+            : (ArrayBuffer.isView(params[2]) ? Array.from(new Uint8Array(params[2].buffer, params[2].byteOffset, params[2].byteLength)) : params[2]);
+          db.fileContents.set(params[0], {
+            content: params[1],
+            raw_data: rawData,
+            updated_at: params[3],
+          });
+        }
+        if (query.includes('INSERT INTO files')) {
+          db.files.set(params[0], {
+            id: params[0],
+            name: params[1],
+            title: params[2],
+            size: params[3],
+            r2_key: params[4],
+            sha256: params[5],
+            is_public: params[6],
+            views: 0,
+            created_at: params[8],
+            updated_at: params[9],
+          });
+        }
+        if (query.includes('DELETE FROM files') || query.includes('DELETE FROM securable_objects')) {
+          db.files.delete(params[0]);
+        }
+        if (query.includes('DELETE FROM file_contents')) {
+          db.fileContents.delete(params[0]);
+        }
+        return { success: true };
+      },
+    });
+    return createHandler();
   }
 }
 
@@ -180,5 +215,55 @@ describe('Stealth Mode & Personal Cloud Drive Integration', () => {
     const firstFourBytes = Array.from(new Uint8Array(downloaded.buffer).slice(0, 4));
     expect(firstFourBytes).toEqual([0x50, 0x4b, 0x03, 0x04]);
     expect(downloaded.buffer.byteLength).toBe(xlsxBuffer.byteLength);
+  });
+
+  it('should handle large file (>3MB) with D1 chunking, outline extraction and lossless download', async () => {
+    // 构造一个 3.2MB 的大文件数据，前 4 字节为特征魔数 0xDEADBEEF，尾部有校验字节
+    const largeSize = Math.floor(3.2 * 1024 * 1024); // 3.2MB > 1.5MB 阈值
+    const largeBytes = new Uint8Array(largeSize);
+    largeBytes[0] = 0xde;
+    largeBytes[1] = 0xad;
+    largeBytes[2] = 0xbe;
+    largeBytes[3] = 0xef;
+    largeBytes[largeSize - 1] = 0x42;
+
+    const mdOutline = '# 📦 大规模系统备份数据包\n\n> 包含全量数据库快照与审计日志';
+
+    // 1. 上传预览：大文件应自动切块写入 staging 分片
+    const preview = await docService.previewUpload('large-backup.tar.gz', mdOutline, largeBytes.buffer);
+    expect(preview.uploadToken).toBeDefined();
+
+    // 验证 uploadToken 是轻量的（约几百字节，绝非几兆的 Base64 膨胀）
+    expect(preview.uploadToken.length).toBeLessThan(2000);
+
+    // 验证 staging 分片已产生
+    const stagedChunks = mockDb.fileChunks.filter((c) => c.file_key.startsWith('stage_'));
+    expect(stagedChunks.length).toBeGreaterThanOrEqual(4); // 3.2MB / 1MB = 4 片
+
+    // 2. 确认入库：零拷贝将 staging 分片转正
+    const meta = await docService.commitDocument(preview.uploadToken, 'rol_accountadmin', 'usr_master', false);
+    expect(meta.name).toBe('large-backup.tar.gz');
+    expect(meta.size).toBe(largeSize);
+
+    // 验证转正后的分片
+    const formalChunks = mockDb.fileChunks.filter((c) => c.file_key === meta.r2Key);
+    expect(formalChunks.length).toBe(stagedChunks.length);
+
+    // 3. 原件下载：流式无缝合并分片
+    const downloaded = await docService.getRawFile(meta.id, true);
+    expect(downloaded.name).toBe('large-backup.tar.gz');
+    expect(downloaded.buffer.byteLength).toBe(largeSize);
+
+    const downloadedBytes = new Uint8Array(downloaded.buffer);
+    expect(downloadedBytes[0]).toBe(0xde);
+    expect(downloadedBytes[1]).toBe(0xad);
+    expect(downloadedBytes[2]).toBe(0xbe);
+    expect(downloadedBytes[3]).toBe(0xef);
+    expect(downloadedBytes[largeSize - 1]).toBe(0x42);
+
+    // 4. 删除文件：级联清理分片
+    await docService.deleteDocument(meta.id, 'usr_master', true);
+    const remainingChunks = mockDb.fileChunks.filter((c) => c.file_key === meta.r2Key);
+    expect(remainingChunks.length).toBe(0);
   });
 });

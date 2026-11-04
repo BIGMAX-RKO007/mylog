@@ -155,6 +155,14 @@ export class DocumentConverter {
    */
   private static async convertDocx(baseName: string, buffer: ArrayBuffer): Promise<string> {
     try {
+      if (buffer.byteLength > 8 * 1024 * 1024) {
+        const sizeMb = (buffer.byteLength / (1024 * 1024)).toFixed(2);
+        return (
+          `# 📄 ${baseName}.docx\n\n` +
+          `> 💾 **大型 Word 文档资产** (大小: ${sizeMb} MB)\n\n` +
+          `本文件已安全暂存至个人网盘。您可以在下方确认入库后，随时点击 **【📥 下载原文件】** 获取完整原始文档。`
+        );
+      }
       // mammoth 支持 Buffer 或 ArrayBuffer
       const result = await (mammoth as any).convertToMarkdown({
         arrayBuffer: buffer,
@@ -172,7 +180,12 @@ export class DocumentConverter {
 
       return md;
     } catch (err: any) {
-      throw new Error(`Word (.docx) 解析失败: ${err.message || String(err)}`);
+      const sizeMb = (buffer.byteLength / (1024 * 1024)).toFixed(2);
+      return (
+        `# 📄 ${baseName}.docx\n\n` +
+        `> 💾 **Word 文档资产** (大小: ${sizeMb} MB)\n\n` +
+        `本文件已完整保存。解析大纲提示: ${err.message || '已安全归档，可直接下载原文件'}`
+      );
     }
   }
 
@@ -290,18 +303,30 @@ export class DocumentConverter {
   }
 
   /**
-   * 将 Excel .xlsx 转换为 Markdown 表格
+   * 将 Excel .xlsx 转换为 Markdown 表格 (防爆轻量优化)
    */
   private static convertXlsx(baseName: string, buffer: ArrayBuffer): string {
     try {
-      const workbook = XLSX.read(new Uint8Array(buffer), { type: 'array' });
+      const isLargeFile = buffer.byteLength > 2 * 1024 * 1024;
+      const maxRowsPerSheet = isLargeFile ? 35 : 120;
+
+      const workbook = XLSX.read(new Uint8Array(buffer), {
+        type: 'array',
+        sheetRows: maxRowsPerSheet,
+        bookDeps: false,
+        bookFiles: false,
+        bookProps: false,
+      });
+
       if (!workbook.SheetNames || workbook.SheetNames.length === 0) {
         return `# ${baseName}\n\n*(空 Excel 工作簿)*`;
       }
 
       const sections: string[] = [`# ${baseName}\n`];
+      const maxSheets = isLargeFile ? 4 : 8;
+      const sheetNamesToProcess = workbook.SheetNames.slice(0, maxSheets);
 
-      for (const sheetName of workbook.SheetNames) {
+      for (const sheetName of sheetNamesToProcess) {
         const sheet = workbook.Sheets[sheetName];
         if (!sheet) continue;
 
@@ -319,13 +344,13 @@ export class DocumentConverter {
         );
         if (validRows.length === 0) continue;
 
-        const maxCols = Math.max(...validRows.map((r) => r.length), 1);
+        const maxCols = Math.min(Math.max(...validRows.map((r) => r.length), 1), 15);
         const formatCell = (val: any) => {
           if (val === undefined || val === null) return '';
-          return String(val).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+          return String(val).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').slice(0, 100);
         };
 
-        const header = validRows[0].map(formatCell);
+        const header = validRows[0].slice(0, maxCols).map(formatCell);
         while (header.length < maxCols) {
           header.push(`列 ${header.length + 1}`);
         }
@@ -333,9 +358,9 @@ export class DocumentConverter {
         const headerMd = `| ${header.join(' | ')} |`;
         const separatorMd = `| ${header.map(() => '---').join(' | ')} |`;
         const bodyMd = validRows
-          .slice(1)
+          .slice(1, maxRowsPerSheet)
           .map((row) => {
-            const cells = row.map(formatCell);
+            const cells = row.slice(0, maxCols).map(formatCell);
             while (cells.length < maxCols) {
               cells.push('');
             }
@@ -343,12 +368,27 @@ export class DocumentConverter {
           })
           .join('\n');
 
-        sections.push(`${headerMd}\n${separatorMd}\n${bodyMd}`);
+        let tableText = `${headerMd}\n${separatorMd}\n${bodyMd}`;
+        if (validRows.length >= maxRowsPerSheet) {
+          tableText += `\n\n> 💡 *已提取前 ${maxRowsPerSheet} 行预览大纲；完整数据已安全持久化存入网盘原件中。*`;
+        }
+        sections.push(tableText);
+      }
+
+      if (workbook.SheetNames.length > maxSheets) {
+        sections.push(
+          `\n> 📊 *该工作簿共包含 ${workbook.SheetNames.length} 个工作表，已展示前 ${maxSheets} 个主要工作表。完整工作簿已保存，随时可下载原件。*`
+        );
       }
 
       return sections.join('\n');
     } catch (err: any) {
-      throw new Error(`Excel (.xlsx) 解析失败: ${err.message || String(err)}`);
+      const sizeMb = (buffer.byteLength / (1024 * 1024)).toFixed(2);
+      return (
+        `# 📊 ${baseName}.xlsx\n\n` +
+        `> 💾 **Excel 电子表格资产** (大小: ${sizeMb} MB)\n\n` +
+        `本文件已完整保存至您的个人网盘。您可以在下方确认入库，并随时点击 **【📥 下载原文件】** 获取完整原始工作簿。`
+      );
     }
   }
 
@@ -395,9 +435,12 @@ export class DocumentConverter {
         return `# ${baseName}\n\n> 📊 **PPT 演示文稿**（未检测到幻灯片内容页面）\n`;
       }
 
+      const maxSlides = buffer.byteLength > 4 * 1024 * 1024 ? 20 : 35;
+      const targetSlideFiles = slideFiles.slice(0, maxSlides);
       const slidesContent: string[] = [];
-      for (let i = 0; i < slideFiles.length; i++) {
-        const slidePath = slideFiles[i];
+
+      for (let i = 0; i < targetSlideFiles.length; i++) {
+        const slidePath = targetSlideFiles[i];
         const xml = await zip.file(slidePath)?.async('text');
         if (!xml) continue;
 
