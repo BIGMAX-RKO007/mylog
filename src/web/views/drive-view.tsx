@@ -466,7 +466,7 @@ export const DriveView: FC<DrivePageProps> = ({
         </>
       )}
 
-      {/* 7. 暗门激活与全局快捷键脚本 (仅保留 Logo 双击与 Ctrl+Shift+L 极客快捷键) */}
+      {/* 7. 暗门激活脚本 (Logo 双击 / Ctrl+Shift+L 桌面触发 + URL #vault 暗门供手机书签直达) */}
       <script dangerouslySetInnerHTML={{
         __html: `
           window.toggleMasterUnlockModal = function(show) {
@@ -482,6 +482,17 @@ export const DriveView: FC<DrivePageProps> = ({
               }, 60);
             }
           };
+
+          // URL 暗门 (#vault): 手机端无键盘时，访问 /#vault (或存为书签后点开) 直达唤出解锁弹窗
+          // hash 不经服务器发送，命中后立即清除，避免残留于地址栏与历史记录
+          function checkVaultHash() {
+            if (window.location.hash === '#vault') {
+              window.toggleMasterUnlockModal(true);
+              try { history.replaceState(null, '', window.location.pathname + window.location.search); } catch (e) {}
+            }
+          }
+          checkVaultHash();
+          window.addEventListener('hashchange', checkVaultHash);
 
           // 全局快捷键 Ctrl+Shift+L 静默呼出暗门
           document.addEventListener('keydown', function(e) {
