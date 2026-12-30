@@ -5,6 +5,8 @@ import { createMasterSessionToken } from '../middleware/edge-auth-guard';
 import { DrivePage, DriveView } from '../views/drive-view';
 import { FileGrid } from '../views/components/FileGrid';
 import { FileViewer } from '../views/components/FileViewer';
+import { FileEditor } from '../views/components/FileEditor';
+import { Layout } from '../views/layout';
 import { UploadModal, UploadPreviewCard } from '../views/components/UploadModal';
 import { DocumentConverter } from '../../services/document-converter';
 import { AppContext } from '../../core/types';
@@ -328,7 +330,74 @@ const handleTogglePublic = async (c: any) => {
 fileRoutes.post('/files/:id/toggle-public', requireAuth, handleTogglePublic);
 fileRoutes.post('/files/:id/toggle-share', requireAuth, handleTogglePublic);
 
-// 10. 物理删除文件 (仅 Master 有权删除)
+// 10. 编辑 Markdown 文档 (仅所有者/Master，HTMX 就地切换阅读器 <-> 编辑器)
+fileRoutes.get('/files/:id/edit', requireAuth, async (c) => {
+  const fileId = c.req.param('id');
+  if (!fileId) return c.text('缺少文件ID', 400);
+
+  const session = c.get('session')!;
+  const isMaster = !!session?.isMaster || session?.roles?.includes('rol_accountadmin');
+  const { documentService, rbacService } = c.get('services');
+
+  try {
+    const meta = await documentService.findById(fileId);
+    if (!meta) return c.text('文件不存在', 404);
+    if (!/\.(md|markdown)$/i.test(meta.name)) return c.text('仅支持编辑 Markdown 文件', 400);
+
+    const isOwner =
+      isMaster ||
+      session.userId === 'usr_master' ||
+      (await rbacService.hasPrivilege(session.userId, fileId, 'OWNERSHIP'));
+    if (!isOwner) return c.text('只有所有者有权编辑该文档', 403);
+
+    const raw = await documentService.getRawContent(fileId, session.userId, isMaster);
+    const editor = <FileEditor metadata={meta} rawMarkdown={raw.content} />;
+
+    if (c.req.header('HX-Request')) {
+      return c.html(editor);
+    }
+    return c.html(
+      <Layout title={`编辑 ${meta.title} — mylog`} session={session}>
+        {editor}
+      </Layout>
+    );
+  } catch (err: any) {
+    return c.text(err.message || '编辑器加载失败', 403);
+  }
+});
+
+fileRoutes.post('/files/:id', requireAuth, async (c) => {
+  const fileId = c.req.param('id');
+  if (!fileId) return c.text('缺少文件ID', 400);
+
+  const session = c.get('session')!;
+  const isMaster = !!session?.isMaster || session?.roles?.includes('rol_accountadmin');
+  const { documentService } = c.get('services');
+
+  const body = await c.req.parseBody<{ content?: string }>();
+  if (typeof body.content !== 'string') return c.text('缺少编辑内容', 400);
+
+  try {
+    await documentService.updateDocumentContent(fileId, body.content, session.userId, isMaster);
+
+    if (!c.req.header('HX-Request')) {
+      return c.redirect(`/files/${fileId}`);
+    }
+
+    const viewData = await documentService.getDocumentForView(fileId, session.userId, isMaster);
+    return c.html(
+      <FileViewer
+        metadata={viewData.metadata}
+        parsed={viewData.parsed}
+        isOwner={viewData.isOwner}
+      />
+    );
+  } catch (err: any) {
+    return c.text(err.message || '保存失败', 403);
+  }
+});
+
+// 11. 物理删除文件 (仅 Master 有权删除)
 fileRoutes.delete('/files/:id', requireAuth, async (c) => {
   const fileId = c.req.param('id');
   if (!fileId) return c.text('缺少文件ID', 400);

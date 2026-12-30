@@ -2975,5 +2975,50 @@ body, .app-body {
     display: none;
   }
 }
+
+/* Markdown 在线编辑器 (FileEditor) */
+.editor-view-container {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 1.5rem 1rem 3rem;
+}
+.editor-hint {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+.editor-textarea {
+  width: 100%;
+  min-height: 62vh;
+  margin-top: 1rem;
+  padding: 1rem 1.1rem;
+  font-family: var(--font-mono);
+  font-size: 0.92rem;
+  line-height: 1.75;
+  color: var(--text-body);
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  resize: vertical;
+  box-sizing: border-box;
+}
+.editor-textarea:focus {
+  outline: none;
+  border-color: var(--primary-blue);
+  box-shadow: 0 0 0 3px var(--primary-blue-light);
+}
+.editor-actions {
+  display: flex;
+  gap: 0.65rem;
+  margin-top: 1rem;
+}
+@media (max-width: 640px) {
+  .editor-view-container {
+    padding: 1rem 0.75rem 2rem;
+  }
+  .editor-textarea {
+    min-height: 55vh;
+    font-size: 0.88rem;
+  }
+}
 `;
 

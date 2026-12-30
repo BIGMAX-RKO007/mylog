@@ -166,7 +166,20 @@ verified: true
                 {metadata.isPublic ? '🔒 设为私有' : '🌐 设为公开'}
               </button>
 
-              {/* 5. 删除文档 */}
+              {/* 5. 编辑 Markdown (仅原生 .md 文件) */}
+              {/\.(md|markdown)$/i.test(metadata.name) && (
+                <button
+                  class="btn btn-sm"
+                  hx-get={`/files/${metadata.id}/edit`}
+                  hx-target="#file-viewer-content"
+                  hx-swap="outerHTML"
+                  title="在线编辑这份 Markdown 文档"
+                >
+                  ✏️ 编辑 Markdown
+                </button>
+              )}
+
+              {/* 6. 删除文档 */}
               <button
                 class="btn btn-sm btn-danger"
                 hx-delete={`/files/${metadata.id}`}
