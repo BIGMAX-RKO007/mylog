@@ -850,6 +850,122 @@ ${preview}`;
   }
 
   // -------------------------------------------------------------
+  // Markdown 在线编辑 (权限模式对齐 updatePublicStatus，内容落盘对齐 commitDocument)
+  // -------------------------------------------------------------
+
+  async updateDocumentContent(
+    fileId: string,
+    content: string,
+    userId?: string,
+    isMaster: boolean = false
+  ): Promise<DocumentMetadata> {
+    // 1. 权限校验：仅所有者 (OWNERSHIP) 或 Master 可编辑
+    if (!isMaster && userId !== 'usr_master') {
+      if (this.rbacService && userId) {
+        const isOwner = await this.rbacService.hasPrivilege(userId, fileId, 'OWNERSHIP');
+        if (!isOwner) throw new Error('只有所有者有权编辑该文档');
+      } else {
+        throw new Error('只有所有者有权编辑该文档');
+      }
+    }
+
+    const meta = await this.findById(fileId);
+    if (!meta) throw new Error('文档不存在或已被删除');
+
+    // 2. 仅原生 Markdown 文件可在线编辑 (转换而来的 docx/pdf 等避免与原始二进制脱节)
+    if (!/\.(md|markdown)$/i.test(meta.name)) {
+      throw new Error('仅支持编辑 Markdown 文件');
+    }
+
+    const now = Date.now();
+
+    // 3. 重跑元数据提取，刷新标题/摘要 (AI > Frontmatter > 启发式，与入库双轨一致)
+    const extracted = await this.extractMetadata(content);
+    const finalTitle =
+      extracted.title?.trim() || DocumentService.parseMarkdown(content, meta.name).title;
+
+    // 4. 标签重规范化 (四步收敛漏斗入口，与 commitDocument 相同)
+    const existingTags = (await this.listPopularTags(50)).map((t) => t.name);
+    const normalizedTags: string[] = [];
+    for (const rawTag of extracted.tags) {
+      const norm = await this.normalizeTag(rawTag, existingTags);
+      if (norm && !normalizedTags.includes(norm)) {
+        normalizedTags.push(norm);
+      }
+    }
+
+    // 5. 同步正文存储：先清旧分片，再按 commitDocument 惯例写回 file_contents (大文件重新分片)
+    try {
+      await this.db.prepare('DELETE FROM file_chunks WHERE file_key = ?').bind(meta.r2Key).run();
+    } catch {
+      // 容错忽略 (无分片表/无分片记录时)
+    }
+
+    const encoded = new TextEncoder().encode(content);
+    const sha256 = await DocumentService.computeSha256(content);
+    let rawData: Uint8Array | null = null;
+
+    if (encoded.byteLength > DocumentService.LARGE_FILE_THRESHOLD) {
+      const totalChunks = Math.ceil(encoded.byteLength / DocumentService.CHUNK_SIZE);
+      const stmts: any[] = [];
+      for (let i = 0; i < totalChunks; i++) {
+        const start = i * DocumentService.CHUNK_SIZE;
+        const end = Math.min(start + DocumentService.CHUNK_SIZE, encoded.byteLength);
+        stmts.push(
+          this.db
+            .prepare('INSERT INTO file_chunks (file_key, chunk_index, chunk_data, created_at) VALUES (?, ?, ?, ?)')
+            .bind(meta.r2Key, i, encoded.subarray(start, end), now)
+        );
+      }
+      if (typeof (this.db as any).batch === 'function') {
+        await (this.db as any).batch(stmts);
+      } else {
+        for (const s of stmts) await s.run();
+      }
+    } else {
+      rawData = encoded;
+    }
+
+    await this.db
+      .prepare(`
+        INSERT INTO file_contents (key, content, raw_data, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET content = excluded.content, raw_data = excluded.raw_data, updated_at = excluded.updated_at
+      `)
+      .bind(meta.r2Key, content, rawData ? rawData.buffer : null, now)
+      .run();
+
+    // 6. 更新 files 元数据行
+    await this.db
+      .prepare('UPDATE files SET title = ?, size = ?, sha256 = ?, ai_summary = ?, updated_at = ? WHERE id = ?')
+      .bind(finalTitle, encoded.byteLength, sha256, extracted.summary ?? meta.aiSummary ?? null, now, fileId)
+      .run();
+
+    // 7. 重绑标签：删旧绑定 -> 写新绑定 -> 清孤儿标签 -> 校准计数 (与删除链路的级联清理一致)
+    await this.db.prepare('DELETE FROM file_tags WHERE file_id = ?').bind(fileId).run();
+
+    for (const tagName of normalizedTags) {
+      let tag = await this.db.prepare('SELECT id FROM tags WHERE name = ?').bind(tagName).first<{ id: string }>();
+      let tagId: string;
+      if (!tag) {
+        tagId = `tag_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+        await this.db.prepare('INSERT INTO tags (id, name, usage_count, created_at) VALUES (?, ?, 1, ?)').bind(tagId, tagName, now).run();
+      } else {
+        tagId = tag.id;
+        await this.db.prepare('UPDATE tags SET usage_count = usage_count + 1 WHERE id = ?').bind(tagId).run();
+      }
+      await this.db.prepare('INSERT OR IGNORE INTO file_tags (file_id, tag_id, created_at) VALUES (?, ?, ?)').bind(fileId, tagId, now).run();
+    }
+
+    await this.db.prepare('DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM file_tags)').run();
+    await this.db.prepare('UPDATE tags SET usage_count = (SELECT COUNT(*) FROM file_tags WHERE file_tags.tag_id = tags.id)').run();
+
+    const updated = await this.findById(fileId);
+    if (!updated) throw new Error('文档不存在或已被删除');
+    return updated;
+  }
+
+  // -------------------------------------------------------------
   // 文档列表与检索查询
   // -------------------------------------------------------------
 
